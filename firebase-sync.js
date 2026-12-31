@@ -27,6 +27,7 @@ async function signInEditor(password){
   await cloudAuth.signInWithEmailAndPassword(EDITOR_EMAIL, password);
   await seedCloudIfNeeded(); // harmless no-op if already seeded; catches the very first sign-in
   try{ await seedLubricationIfNeeded(); }catch(e){ console.error('Lubrication starter data load failed', e); }
+  try{ await seedBearingsIfNeeded(); }catch(e){ console.error('Bearing Details starter data load failed', e); }
 }
 async function signOutEditor(){
   await cloudAuth.signOut();
@@ -309,6 +310,66 @@ async function seedLubricationIfNeeded(){
   return iAmSeeder;
 }
 
+/* ---------------- Bearing Details: one-time starter data (from the bearing availability Excel sheets) ----------------
+   Same pattern as the lubrication load: own flag (em_meta/brg_init), transaction-guarded so it can never run twice. */
+const KEYS_BRG_ITEMS_SEED = 'em_brg_items';
+
+async function bulkSeedBearings(){
+  const recs = (typeof SEED_BRG_ITEMS !== 'undefined') ? SEED_BRG_ITEMS : [];
+  for(let i=0; i<recs.length; i+=300){
+    const batch = cloudDb.batch();
+    recs.slice(i, i+300).forEach(rec=>{
+      const { id, ...fields } = rec;
+      batch.set(cloudDb.collection(KEYS_BRG_ITEMS_SEED).doc(id), fields);
+    });
+    await batch.commit();
+  }
+  return recs.length;
+}
+
+async function seedBearingsIfNeeded(){
+  if(typeof SEED_BRG_ITEMS === 'undefined' || !cloudDb) return false;
+  const metaRef = cloudDb.collection('em_meta').doc('brg_init');
+  const iAmSeeder = await cloudDb.runTransaction(async tx => {
+    const snap = await tx.get(metaRef);
+    if(snap.exists && snap.data().seeded) return false;
+    tx.set(metaRef, { seeded: true, seededAt: firebase.firestore.FieldValue.serverTimestamp() });
+    return true;
+  });
+  if(iAmSeeder){
+    try{ await bulkSeedBearings(); }
+    catch(e){ await metaRef.delete().catch(()=>{}); throw e; }   // let the next sign-in retry
+  }
+  return iAmSeeder;
+}
+
+/* ---------------- Bearing Details: one-time reset of WORKSHOP stock to zero (from the date it runs) ----------------
+   Own flag (em_meta/brg_ws_zero), transaction-guarded so it runs exactly once. Central-store (SAP) stock is not touched.
+   After this, workshop stock is changed only by hand. */
+async function zeroWorkshopBearingsIfNeeded(){
+  if(!cloudDb) return false;
+  const metaRef = cloudDb.collection('em_meta').doc('brg_ws_zero');
+  const iAmDoer = await cloudDb.runTransaction(async tx => {
+    const snap = await tx.get(metaRef);
+    if(snap.exists && snap.data().done) return false;
+    tx.set(metaRef, { done: true, doneAt: firebase.firestore.FieldValue.serverTimestamp() });
+    return true;
+  });
+  if(!iAmDoer) return false;
+  try{
+    const d = new Date();
+    const today = d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const snap = await cloudDb.collection(KEYS_BRG_ITEMS_SEED).get();
+    const docs = snap.docs;
+    for(let i=0; i<docs.length; i+=400){
+      const batch = cloudDb.batch();
+      docs.slice(i, i+400).forEach(doc => batch.update(doc.ref, { workshop: 0, workshopAsOf: today }));
+      await batch.commit();
+    }
+  }catch(e){ await metaRef.delete().catch(()=>{}); throw e; }   // let the next sign-in retry
+  return true;
+}
+
 /* ---------------- Boot sequence ---------------- */
 
 async function initCloudSync(){
@@ -329,6 +390,11 @@ async function initCloudSync(){
       seedLubricationIfNeeded()
         .then(did => { if(did && typeof toast==='function') toast('Lubrication Details loaded from the Excel greasing sheets.'); })
         .catch(e => console.error('Lubrication starter data load failed', e));
+      seedBearingsIfNeeded()
+        .then(did => { if(did && typeof toast==='function') toast('Bearing Details loaded from the bearing availability sheets.'); })
+        .then(() => zeroWorkshopBearingsIfNeeded())
+        .then(did => { if(did && typeof toast==='function') toast('Workshop bearing stock reset to zero.'); })
+        .catch(e => console.error('Bearing Details starter data load / workshop reset failed', e));
     }
     if(typeof render === 'function' && document.getElementById('main')) render();
   });

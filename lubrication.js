@@ -363,6 +363,7 @@ function renderLubrication(main){
         <span style="margin-left:auto;display:flex;gap:8px;flex-wrap:wrap;">
           <button class="btn btn-amber btn-sm" id="lubAdd" type="button">${ICONS.plus} Add Equipment</button>
           <button class="btn btn-teal btn-sm" id="lubXlsx" type="button">${ICONS.download} Download Excel (.xlsx)</button>
+          <button class="btn btn-amber btn-sm" id="lubSap" type="button" title="Pull confirmed (WOCO) lubrication orders from SAP IW38">${ICONS.download} Update from SAP</button>
         </span>
       </div>
       <div class="lub-chips">
@@ -387,6 +388,7 @@ function renderLubrication(main){
     $$('.lub-chip', body).forEach(c => c.addEventListener('click', () => { LUB.status = c.dataset.st; drawRegister(); }));
     $('#lubAdd', body).addEventListener('click', () => requireEdit('add equipment', () => openLubEquipModal(null)));
     $('#lubXlsx', body).addEventListener('click', () => lubDownloadExcel(LUB.unit, items, today));
+    $('#lubSap', body).addEventListener('click', () => requireEdit('update lubrication data from SAP', () => openLubSapModal()));
     $$('[data-log]', body).forEach(b => b.addEventListener('click', () =>
       requireEdit('log a lubrication entry', () => { const r = lubFind(b.dataset.log); if(r) openLubEntryModal(r, null); })));
     $$('[data-hist]', body).forEach(b => b.addEventListener('click', () => openLubHistoryModal(b.dataset.hist)));

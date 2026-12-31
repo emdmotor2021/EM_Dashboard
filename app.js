@@ -27,6 +27,7 @@ const KEYS = {
   workshop:'em_workshop',
   equipHistory:'em_equip_history',
   lubEquip:'em_lub_equipment',
+  brgItems:'em_brg_items',
 };
 /* Seeding (first-ever load populates starter data) now happens once, cloud-side,
    inside initCloudSync() in firebase-sync.js — guarded by a Firestore transaction
@@ -307,6 +308,7 @@ const NAV = [
   { id:'rewinding', label:'LT Motor Rewinding', icon:'coil', sub:[] },
   { id:'equiphist', label:'Equipment History', icon:'history', sub:[] },
   { id:'lubrication', label:'Lubrication Details', icon:'lube', sub:[] },
+  { id:'bearingdetails', label:'Bearing Details', icon:'bearing', sub:[] },
   { id:'autolub', label:'Auto Lubricator Details', icon:'drop', sub:[], href:'https://perma-connect.com/#/login' },   // external link — opens in a new tab
   { id:'workshop', label:'Workshop', icon:'toolbox', sub:[] },
 ];
@@ -319,6 +321,7 @@ const DASH_META = {
   rewinding:{desc:'LT motor rewinding checklist & report', icon:'coil'},
   equiphist:{desc:'Event & maintenance history of individual HT / LT motors, sortable by unit and equipment name', icon:'history'},
   lubrication:{desc:'Unit-wise greasing / oil-filling schedule, history and entry log for motors (Units 1-6, Stage Offsites, Station Common)', icon:'lube'},
+  bearingdetails:{desc:'Bearing no. of every motor by unit / equipment with central-store (SAP) and workshop stock; update central stock from SAP', icon:'bearing'},
   autolub:{desc:'Opens the Perma-Connect auto lubricator portal (login required) in a new tab', icon:'drop'},
   workshop:{desc:"Equipment & instruments available in the workshop", icon:'toolbox'},
 };
@@ -464,6 +467,7 @@ function renderDashboardHtml(){
     if(n.id==='rewinding') subCount = `${LS_get(KEYS.rewindForms,[]).length} records · ${LS_get(KEYS.rewindFiles,[]).length} files`;
     if(n.id==='equiphist') subCount = `${LS_get(KEYS.equipHistory,[]).length} entries logged`;
     if(n.id==='lubrication') subCount = (typeof lubDashSummary==='function') ? lubDashSummary() : '';
+    if(n.id==='bearingdetails') subCount = (typeof brgDashSummary==='function') ? brgDashSummary() : '';
     if(n.id==='autolub') subCount = 'perma-connect.com ↗';
     if(n.id==='workshop') subCount = `${wsCount} items registered`;
     return `
@@ -734,6 +738,98 @@ function filterRows(rows, fields, query, unitFilter){
   return out;
 }
 
+/* ---------- Motor register: combined filters + Excel / PDF download ---------- */
+const MOTOR_CONDS = { ht:[], lt:[], htMode:'all', ltMode:'all' };   // kept while the page is open
+const COND_OPS = [['has','contains'],['eq','is exactly'],['min','is at least'],['max','is at most']];
+
+function condMatch(r, c){
+  const v = String(r[c.key] ?? '').trim().toLowerCase(), q = c.val.trim().toLowerCase();
+  if(c.op === 'eq') return v === q;
+  if(c.op === 'min') return parseFloat(v) >= parseFloat(q);
+  if(c.op === 'max') return parseFloat(v) <= parseFloat(q);
+  return v.includes(q);
+}
+function applyConds(rows, id){
+  const active = MOTOR_CONDS[id].filter(c => c.val.trim());
+  if(!active.length) return rows;
+  const any = MOTOR_CONDS[id+'Mode'] === 'any';
+  return rows.filter(r => any ? active.some(c => condMatch(r,c)) : active.every(c => condMatch(r,c)));
+}
+function condText(id, fields){
+  return MOTOR_CONDS[id].filter(c => c.val.trim())
+    .map(c => `${fields.find(f => f[0]===c.key)[1]} ${COND_OPS.find(o => o[0]===c.op)[1]} "${c.val.trim()}"`)
+    .join(MOTOR_CONDS[id+'Mode'] === 'any' ? ' OR ' : ' AND ');
+}
+function mountFilterPanel(host, id, fields, getRows, onChange, onExport){
+  const list = MOTOR_CONDS[id];
+  const blank = i => ({ key: fields[[0,4,8][i % 3]][0], op:'has', val:'' });
+  if(!list.length) list.push(blank(0), blank(1));
+  function build(){
+    const rows = getRows();
+    host.innerHTML = `
+      ${list.map((c,i)=>`<div class="toolbar" data-i="${i}" style="margin-bottom:8px;">
+        <select class="sel" data-p="key" style="max-width:220px;" aria-label="Column">${fields.map(([k,l])=>`<option value="${escapeHtml(k)}" ${k===c.key?'selected':''}>${escapeHtml(l)}</option>`).join('')}</select>
+        <select class="sel" data-p="op" style="max-width:140px;" aria-label="Condition">${COND_OPS.map(([k,l])=>`<option value="${k}" ${k===c.op?'selected':''}>${l}</option>`).join('')}</select>
+        <input class="search-input" data-p="val" list="${id}Vals${i}" value="${escapeHtml(c.val)}" placeholder="Type or pick a value" aria-label="Value" style="max-width:240px;">
+        <datalist id="${id}Vals${i}">${Array.from(new Set(rows.map(r=>String(r[c.key] ?? '').trim()).filter(Boolean)))
+          .sort((a,b)=>a.localeCompare(b,undefined,{numeric:true})).map(v=>`<option value="${escapeHtml(v)}"></option>`).join('')}</datalist>
+        <button class="btn btn-ghost btn-sm" data-rm type="button">Remove</button>
+      </div>`).join('')}
+      <div class="toolbar">
+        <button class="btn btn-ghost btn-sm" data-add type="button">Add condition</button>
+        <select class="sel" data-mode style="max-width:220px;" aria-label="How to combine">
+          <option value="all">Match all conditions</option><option value="any" ${MOTOR_CONDS[id+'Mode']==='any'?'selected':''}>Match any condition</option></select>
+        <button class="btn btn-ghost btn-sm" data-clear type="button">Clear filters</button>
+        <span class="grow"><strong data-count></strong></span>
+        <button class="btn btn-teal" data-xl type="button">Download Excel</button>
+        <button class="btn btn-teal" data-pdf type="button">Download PDF</button>
+      </div>`;
+    host.querySelectorAll('[data-i]').forEach(row=>{
+      const c = list[row.dataset.i];
+      row.querySelectorAll('[data-p]').forEach(el=>{
+        el.addEventListener(el.dataset.p==='val' ? 'input' : 'change', ()=>{
+          c[el.dataset.p] = el.value;
+          if(el.dataset.p==='key'){ c.val = ''; build(); }
+          onChange();
+        });
+      });
+      row.querySelector('[data-rm]').addEventListener('click', ()=>{ list.splice(Number(row.dataset.i),1); build(); onChange(); });
+    });
+    host.querySelector('[data-add]').addEventListener('click', ()=>{ list.push(blank(list.length)); build(); onChange(); });
+    host.querySelector('[data-mode]').addEventListener('change', e=>{ MOTOR_CONDS[id+'Mode'] = e.target.value; onChange(); });
+    host.querySelector('[data-clear]').addEventListener('click', ()=>{ list.splice(0, list.length, blank(0), blank(1)); build(); onChange(); });
+    host.querySelector('[data-xl]').addEventListener('click', ()=>onExport('xlsx'));
+    host.querySelector('[data-pdf]').addEventListener('click', ()=>onExport('pdf'));
+  }
+  build();
+}
+function exportMotors(type, title, fields, rows, filterNote){
+  if(!rows.length){ toast('No motors match these filters, so there is nothing to download.', true); return; }
+  const head = ['Sl', ...fields.map(([,l])=>l)];
+  const body = rows.map((r,i)=>[i+1, ...fields.map(([k,,,isQty])=> isQty ? (Number(r[k])||0) : (r[k] ?? ''))]);
+  const note = `Filters: ${filterNote || 'none'} · ${rows.length} entries · Generated ${todayISO()}`;
+  const file = `${title.replace(/[^A-Za-z0-9]+/g,'_')}_${todayISO()}.${type}`;
+  if(type === 'xlsx'){
+    if(!window.XLSX){ toast('Excel library could not load. Check your internet connection and try again.', true); return; }
+    const ws = XLSX.utils.aoa_to_sheet([['Electrical Maintenance Department'],[title],[note],[],head,...body]);
+    ws['!cols'] = head.map((h,i)=>({ wch: i ? Math.min(32, Math.max(h.length, ...body.map(b=>String(b[i]).length)) + 2) : 5 }));
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Motors');
+    XLSX.writeFile(wb, file);
+    return;
+  }
+  const lib = window.jspdf;
+  const doc = lib && lib.jsPDF ? new lib.jsPDF({ orientation:'landscape', unit:'mm', format:'a3' }) : null;
+  if(!doc || typeof doc.autoTable !== 'function'){ toast('PDF library could not load. Check your internet connection and try again.', true); return; }
+  doc.setFontSize(13); doc.text('Electrical Maintenance Department - ' + pdfSafe(title.replace('—','-')), 8, 11);
+  doc.setFontSize(8);
+  const lines = doc.splitTextToSize(String(pdfSafe(note.replace(/·/g,'|'))), 400);
+  doc.text(lines, 8, 17);
+  doc.autoTable({ startY: 18 + lines.length*3.5, head:[head], body: body.map(b=>b.map(v=>pdfSafe(v))),
+    styles:{fontSize:6.5,cellPadding:1.2,overflow:'linebreak'}, headStyles:{fillColor:[15,34,64]}, margin:{left:6,right:6} });
+  doc.save(file);
+}
+
 function renderHTMotors(main){
   main.innerHTML = `
     <div class="section-head">
@@ -744,6 +840,7 @@ function renderHTMotors(main){
       <div class="grow"><input class="search-input" id="htSearch" placeholder="Search equipment, make, serial no, unit..."></div>
       <select class="sel" id="htUnitFilter" style="max-width:220px;"><option value="ALL">All Units / Stages</option></select>
     </div>
+    <div id="htFilters"></div>
     <div id="htTableHost"></div>
   `;
   const unitSel = $('#htUnitFilter', main);
@@ -754,9 +851,14 @@ function renderHTMotors(main){
     const all = LS_get(KEYS.htMotors,[]);
     $('#htCountLine',main).textContent = `${all.length} register entries · ${sumPopulation(all)} total motors (per Population Qty column)`;
   }
+  function currentRows(){
+    return applyConds(filterRows(LS_get(KEYS.htMotors,[]), HT_MOTOR_FIELDS, $('#htSearch',main).value, unitSel.value), 'ht');
+  }
   function draw(){
     updateCountLine();
-    const rows = filterRows(LS_get(KEYS.htMotors,[]), HT_MOTOR_FIELDS, $('#htSearch',main).value, unitSel.value);
+    const rows = currentRows();
+    const count = $('#htFilters [data-count]', main);
+    if(count) count.textContent = `${rows.length} matching entries`;
     const host = $('#htTableHost', main);
     host.innerHTML = motorTableHtml(HT_MOTOR_FIELDS, rows);
     bindMotorTableEvents(host, KEYS.htMotors, draw);
@@ -768,6 +870,10 @@ function renderHTMotors(main){
     openAddMotorModal(HT_MOTOR_FIELDS, async (rec)=>{
       await cloudAddRecord(KEYS.htMotors, rec); draw();
     }, 'Add New HT Motor');
+  });
+  mountFilterPanel($('#htFilters',main), 'ht', HT_MOTOR_FIELDS, ()=>LS_get(KEYS.htMotors,[]), draw, type=>{
+    const notes = [unitSel.value!=='ALL' ? unitSel.value : '', $('#htSearch',main).value ? `search "${$('#htSearch',main).value}"` : '', condText('ht', HT_MOTOR_FIELDS)];
+    exportMotors(type, 'HT Motors', HT_MOTOR_FIELDS, currentRows(), notes.filter(Boolean).join('; '));
   });
   draw();
 }
@@ -794,6 +900,8 @@ function renderLTMotors(main){
         ${allRatings.map(r=>`<option value="${escapeHtml(r)}">${escapeHtml(r)} kW — across all units</option>`).join('')}
       </select>
     </div>
+    <label style="display:inline-flex;gap:7px;align-items:center;margin-bottom:10px;"><input type="checkbox" id="ltAllAreas"> Filter across all units / areas</label>
+    <div id="ltFilters"></div>
     <div id="ltTableHost"></div>
   `;
   let activeUnit = unitTabs[0];
@@ -803,26 +911,25 @@ function renderLTMotors(main){
     $('#ltCountLine',main).textContent = `${all.length} register entries · ${sumPopulation(all)} total motors (per Population Qty column)`;
   }
 
-  function drawRatingView(rating){
-    updateCountLine();
-    const combined = [];
-    Object.keys(dataObj).forEach(unit=>{
-      (LS_get(KEYS.ltMotors,{})[unit]||[]).forEach(r=>{
-        if(String(r['RATING (KW)']||'').trim() === rating) combined.push({...r, __unit:unit});
-      });
-    });
-    const fieldsWithUnit = [['__unit','Unit / Area'], ...LT_MOTOR_FIELDS];
-    $('#ltTableHost',main).innerHTML = motorTableHtml(fieldsWithUnit, combined);
-    bindMotorTableEvents($('#ltTableHost',main), KEYS.ltMotors, ()=>drawRatingView(rating));
+  const condFields = [['__unit','Unit / Area'], ...LT_MOTOR_FIELDS];
+  function allLtRows(){
+    const data = LS_get(KEYS.ltMotors, {});   // always read fresh
+    return Object.keys(data).flatMap(unit => (data[unit]||[]).map(r=>({...r, __unit:unit})));
   }
-
+  const acrossAreas = ()=> $('#ltAllAreas',main).checked || !!$('#ltRatingFilter',main).value;
+  function currentRows(){
+    const rating = $('#ltRatingFilter',main).value;
+    let rows = allLtRows();
+    if(!acrossAreas()) rows = rows.filter(r => r.__unit === activeUnit);
+    if(rating) rows = rows.filter(r => String(r['RATING (KW)']||'').trim() === rating);
+    return applyConds(filterRows(rows, condFields, $('#ltSearch',main).value, null), 'lt');
+  }
   function draw(){
     updateCountLine();
-    const ratingSel = $('#ltRatingFilter',main).value;
-    if(ratingSel){ drawRatingView(ratingSel); return; }
-    const freshData = LS_get(KEYS.ltMotors, {}); // re-fetch fresh — never reuse the outer, point-in-time dataObj here
-    const rows = filterRows(freshData[activeUnit]||[], LT_MOTOR_FIELDS, $('#ltSearch',main).value, null);
-    $('#ltTableHost',main).innerHTML = motorTableHtml(LT_MOTOR_FIELDS, rows);
+    const rows = currentRows();
+    const count = $('#ltFilters [data-count]', main);
+    if(count) count.textContent = `${rows.length} matching entries`;
+    $('#ltTableHost',main).innerHTML = motorTableHtml(acrossAreas() ? condFields : LT_MOTOR_FIELDS, rows);
     bindMotorTableEvents($('#ltTableHost',main), KEYS.ltMotors, draw);
   }
   $$('#ltTabs button', main).forEach(btn=>{
@@ -830,11 +937,18 @@ function renderLTMotors(main){
       $$('#ltTabs button',main).forEach(b=>b.classList.remove('active'));
       btn.classList.add('active'); activeUnit = btn.dataset.tab;
       $('#ltRatingFilter',main).value = '';
+      $('#ltAllAreas',main).checked = false;
       draw();
     });
   });
   $('#ltSearch',main).addEventListener('input', draw);
   $('#ltRatingFilter',main).addEventListener('change', draw);
+  $('#ltAllAreas',main).addEventListener('change', draw);
+  mountFilterPanel($('#ltFilters',main), 'lt', condFields, allLtRows, draw, type=>{
+    const rating = $('#ltRatingFilter',main).value, q = $('#ltSearch',main).value;
+    const notes = [acrossAreas() ? 'All areas' : activeUnit, rating ? rating+' kW' : '', q ? `search "${q}"` : '', condText('lt', condFields)];
+    exportMotors(type, 'LT Motors', acrossAreas() ? condFields : LT_MOTOR_FIELDS, currentRows(), notes.filter(Boolean).join('; '));
+  });
   $('#btnAddLT',main).addEventListener('click', ()=>{
     if(!isEditor){ requireEdit('add a motor', ()=>{}); return; }
     openModal({
@@ -2350,6 +2464,7 @@ const SECTION_RENDERERS = {
   'rewinding': (main)=>renderRewindingLT(main),
   'equiphist': (main)=>renderEquipHistory(main),
   'lubrication': (main)=>renderLubrication(main),
+  'bearingdetails': (main)=>renderBearingDetails(main),
   'workshop': (main)=>renderWorkshop(main),
 };
 

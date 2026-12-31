@@ -880,3 +880,38 @@ table.dgrid tbody tr:hover{background:#FFF3C4;}
   .fa-noprint,.fa-checks,.fa-group-title{display:none!important;}
   .fa-cause,.fa-top{break-inside:avoid;box-shadow:none;}
 }
+
+/* ---------------- Bearing Details ---------------- */
+.brg-badge{display:inline-block;padding:3px 10px;border-radius:12px;font-size:11px;font-weight:700;white-space:nowrap;}
+.brg-badge.ok{background:#E3F6EC;color:#12794A;}
+.brg-badge.low{background:var(--yellow-soft);color:var(--yellow-dark);}
+.brg-badge.nil{background:var(--red-soft);color:var(--red-dark);}
+.brg-qty{font-family:var(--font-mono);font-size:13px;}
+.brg-info-row{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 12px;}
+.brg-info{background:var(--white);border:1px solid #C3D1EC;border-radius:8px;padding:5px 10px;font-size:12.5px;font-weight:600;color:var(--navy-800);}
+.brg-info small{display:block;font-size:10px;font-weight:600;color:var(--steel-500);text-transform:uppercase;letter-spacing:.4px;}
+.brg-pos{background:var(--blue-soft);vertical-align:top;min-width:110px;}
+.brg-motor{vertical-align:top;font-family:var(--font-mono);font-size:12px;}
+tr.brg-split td{border-top:2px solid #C3D1EC;}
+tr.brg-alt td{background:#FAFBFE;}
+tr.brg-chg td{background:#FFF8E1;}
+tr.brg-click{cursor:pointer;}
+tr.brg-click:hover td{background:var(--blue-soft);}
+.brg-sum{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:2px 0;}
+.brg-sum .lub-sub{margin:0;}
+.brg-use{max-width:340px;max-height:64px;overflow:hidden;}
+
+.brg-eq{vertical-align:top;min-width:170px;background:#FAFBFE;}
+.brg-eq a{color:var(--blue-dark);text-decoration:none;}
+.brg-eq a:hover{text-decoration:underline;}
+
+
+/* ---------- Thicker table borders + centred bearing stock ---------- */
+table.dgrid thead th{border-right:2px solid rgba(255,255,255,.35);}
+table.dgrid tbody td{border-bottom:2px solid #B8C6E3;border-right:2px solid #B8C6E3;}
+table.dgrid tbody td:last-child, table.dgrid thead th:last-child{border-right-width:0;}
+.table-wrap{border:2px solid #9FB2D8;}
+tr.brg-split td{border-top:3px solid #8EA3CF;}
+table.dgrid td.brg-c, table.dgrid th.brg-c{text-align:center;}
+table.dgrid td.brg-c .status-adjust{display:inline-flex;justify-content:center;align-items:center;}
+table.dgrid td.brg-c .lub-sub{text-align:center;}
